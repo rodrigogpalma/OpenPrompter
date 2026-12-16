@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenPrompter</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090e14;color:#eef4f8;font:15px system-ui,sans-serif;text-align:center}
+#screen{position:relative;overflow:hidden;height:var(--view-height);margin:auto;cursor:pointer;mask-image:linear-gradient(black 40%,rgba(0,0,0,.65) 100%)}
+#track{margin:0 auto;max-width:97%;width:23ch;font:600 var(--size)/1.4 Arial,sans-serif;will-change:transform}
+.row{white-space:nowrap;color:#9baabd}.active{color:white}
+#cue{width:34px;height:4px;background:#56e3ba;border-radius:4px;margin:5px auto 4px}
+#panel{max-width:660px;margin:18px auto;padding:0 16px}
+nav,.settings,footer{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+button,textarea{font:inherit;color:inherit;background:#192330;border:1px solid #344253;border-radius:10px;padding:11px 15px}button{cursor:pointer;font-weight:600}button:hover{border-color:#56e3ba}
+#go{background:#56e3ba;color:#09251e;min-width:115px}
+.settings{margin:22px auto;gap:24px}label{display:grid;gap:9px;text-align:left;color:#c7d3df}input{accent-color:#56e3ba;width:190px}output{color:#67e5c1}
+progress{width:100%;height:6px;accent-color:#56e3ba}footer{justify-content:space-between;font-variant-numeric:tabular-nums;color:#aabacb;margin:7px 0 19px}
+p,summary{color:#acbccb;line-height:1.6}summary{cursor:pointer}textarea{width:100%;height:260px;margin:14px 0;line-height:1.5;text-align:left}#msg{color:#79e5c7}
+#mini{display:none}.floating #mini{display:flex;gap:8px;justify-content:center}.floating button{font-size:13px;padding:6px 12px}select{background:#192330;color:white;border:1px solid #45596e;padding:5px;border-radius:7px;font:inherit}
+.floating #mini{align-items:center;flex-wrap:wrap;gap:5px;font-size:13px}
+.floating button{padding:6px 8px}
+.floating #miniInfo{font-size:12px}
+header{display:flex;justify-content:space-between;align-items:center;margin:22px 0 12px}
+strong{font-size:21px;letter-spacing:-.6px}strong span,summary{color:#56e3ba}
+.settings{padding:18px;background:#101922;border:1px solid #25303d;border-radius:14px}
+summary{padding:12px;font-weight:600}#panel{padding-bottom:30px}
+#shortcuts{font-size:13px;line-height:1.9}
+#stage{padding-top:1px}#mini{padding-top:4px}
+</style>
+<div id="stage"><div id="cue"></div><div id="screen" title="Clique para iniciar ou pausar"><div id="track"></div></div>
+<div id="mini"><button id="mg">Iniciar</button><button id="mr">Reiniciar</button><button id="slower">−</button><button id="faster">+</button><select aria-label="Linhas visíveis" id="miniLines"></select><span id="miniInfo"></span></div></div>
+<main id="panel">
+<header><strong>Open<span>Prompter</span></strong>
+<select id="language" aria-label="Language / Idioma"><option value="en">English</option><option value="pt">Português</option></select></header>
+<progress id="bar" max="1" value="0"></progress>
+<footer><span id="time"></span><span id="info"></span></footer>
+<nav><button id="go">Iniciar</button><button id="reset">Reiniciar</button><button id="float">Janela flutuante ↗</button></nav>
+<div class="settings"><label><span id="pace"></span><output id="speedOut"></output><input id="speed" type="range" min="75" max="180" value="110"></label><label><span id="font"></span><output id="sizeOut"></output><input id="size" type="range" min="18" max="46" value="30"></label><label><span id="visible"></span><select id="lines"></select></label></div>
+<p id="msg">Posicione o marcador verde logo abaixo da câmera.</p>
+<p id="shortcuts">Espaço para iniciar ou pausar · ← → para voltar ou avançar uma linha<br>↑ ↓ para ajustar a velocidade · R para reiniciar</p>
+<details><summary>Editar roteiro</summary><textarea id="script" autocomplete="off" spellcheck="false"></textarea><button id="apply">Usar roteiro</button></details>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const stage=el('stage'),track=el('track'),mini=el('mg'),miniInfo=el('miniInfo');
+let pip=null, words=[], rows=[], position=0, playing=false, last=0, countdown=0, timer;
+const speed=()=>Number(el('speed').value);
+const clock=seconds=>Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
+const elMini=el('mini');
+const lines=el('lines'), miniLines=el('miniLines');
+const screenBox=el('screen');
+const editor=el('script');
+const language=el('language');
+const resetMini=el('mr'), slower=el('slower'), faster=el('faster');
+const samples={
+ en:"Welcome to OpenPrompter. Take a breath and look toward the camera. Speak at a comfortable pace. Try a short pause here. When you are ready, open Edit script and paste your own words.",
+ pt:"Boas-vindas ao OpenPrompter. Respire fundo e olhe para a câmera. Fale no seu ritmo. Faça uma pequena pausa aqui. Quando estiver pronto, abra Editar roteiro e cole seu próprio texto."
+};
+let prefs={};
+try { prefs=JSON.parse(localStorage.getItem('openprompter.v1')) || {}; } catch {}
+language.value=['en','pt'].includes(prefs.language)?prefs.language:(navigator.language.startsWith('pt')?'pt':'en');
+for(const id of ['speed','size']){
+ if(Number.isFinite(prefs[id])) el(id).value=prefs[id];
+}
+function save(){
+ const settings={language:language.value,speed:speed(),size:Number(el('size').value),lines:lines.value};
+ try {localStorage.setItem('openprompter.v1',JSON.stringify(settings))} catch {}
+}
+function tr(en,pt){return language.value==='pt'?pt:en}
+function hint(){
+ el('msg').textContent=pip?tr('Drag the floating window just below your camera.','Arraste a janela flutuante para perto da câmera.'):tr('Place the green marker just below your camera.','Posicione o marcador verde logo abaixo da câmera.');
+}
+function translate(){
+ document.documentElement.lang=tr('en','pt-BR');
+ if(pip) pip.document.documentElement.lang=document.documentElement.lang;
+ const labels={
+  reset:tr('Reset','Reiniciar'),float:tr('Floating window ↗','Janela flutuante ↗'),
+  pace:tr('Speed','Velocidade'),font:tr('Text size','Tamanho'),visible:tr('Visible lines','Linhas visíveis'),
+  apply:tr('Use script','Usar roteiro'),shortcuts:tr('Space to play or pause · ← → skip a line · ↑ ↓ change speed · R to reset','Espaço para iniciar ou pausar · ← → mudar linha · ↑ ↓ ajustar velocidade · R para reiniciar')
+ };
+ for(const [id,value] of Object.entries(labels)) el(id).textContent=value;
+ resetMini.textContent=labels.reset;
+ slower.ariaLabel=tr('Slower','Mais devagar');
+ faster.ariaLabel=tr('Faster','Mais rápido');
+ screenBox.title=tr('Play or pause','Iniciar ou pausar');
+ editor.ariaLabel=document.querySelector('summary').textContent=tr('Edit script','Editar roteiro');
+ miniLines.ariaLabel=labels.visible;
+ for(const selector of [lines,miniLines]){
+  for(const option of selector.options){
+   option.textContent=option.value+' '+tr('line','linha')+(option.value==='1'?'':'s');
+  }
+ }
+ hint();
+}
+function desiredHeight(){
+ return Math.ceil(Number(lines.value)*1.4*Number(el('size').value))+64;
+}
+function fitWindow(){
+ if(pip){
+  try{pip.resizeBy(0,desiredHeight()-pip.innerHeight)}catch{}
+ }
+ layout();
+}
+for(const selector of [lines,miniLines]){
+ for(let count=1;count<=6;count++){
+  selector.add(new Option(count===1?'1 linha':count+' linhas',String(count)));
+ }
+ selector.value=/^[1-6]$/.test(prefs.lines)?prefs.lines:'3';
+ selector.onchange=()=>{
+  lines.value=miniLines.value=selector.value;
+  selector.blur();save();
+  fitWindow();
+ };
+}
+function layout(){
+ const count=Number(lines.value);
+ const room=pip?pip.innerHeight-elMini.offsetHeight-16:Infinity;
+ const fontSize=Math.min(Number(el('size').value),Math.max(12,Math.floor(room/(1.4*count))));
+ stage.style.setProperty('--size',fontSize+'px');
+ el('sizeOut').value=el('size').value+' px';
+ const ctx=document.createElement('canvas').getContext('2d');
+ ctx.font='600 '+fontSize+'px Arial';
+ rows=[];track.replaceChildren();
+ for(let i=0;i<words.length;i++){
+  const word=words[i],prev=rows[rows.length-1];
+  if(!prev||ctx.measureText(prev.text+' '+word).width>track.clientWidth-4||/[.!?]$/.test(prev.text)){
+   rows.push({start:i,text:word});
+  }else prev.text+=' '+word;
+ }
+ for(const row of rows){
+  row.node=document.createElement('div');row.node.className='row';row.node.textContent=row.text;track.append(row.node);
+ }
+ const rowHeight=rows[0].node.getBoundingClientRect().height;
+ screenBox.style.setProperty('--view-height',count*rowHeight+'px');
+ draw();
+}
+function index(){return Math.max(0,rows.findLastIndex(r=>r.start<=position))}
+function draw(){
+ const i=index(),current=rows[i],next=rows[i+1];
+ const progress=next?Math.max(0,1-(next.start-position)/0.65):0;
+ const fraction=lines.value==="1"?0:progress*progress*(3-2*progress);
+ track.style.transform='translateY('+(-(i+fraction)*current.node.getBoundingClientRect().height)+'px)';
+ if(!current.node.classList.contains('active')){
+  track.querySelector('.active')?.classList.remove('active');
+  current.node.classList.add('active');
+ }
+ const duration=words.length*60/speed();
+ el('time').textContent=clock(position*60/speed())+' / '+clock(duration);
+ el('info').textContent=words.length+tr(' words · estimated',' palavras · estimativa');
+ el('bar').value=position/words.length;
+ el('speedOut').value=speed()+tr(' wpm',' palavras/min');
+ miniInfo.textContent=speed()+tr(' wpm',' ppm');
+ el('go').textContent=mini.textContent=countdown?String(countdown):playing?tr('Pause','Pausar'):position>=words.length?tr('Replay','Repetir'):position?tr('Resume','Continuar'):tr('Start','Iniciar');
+}
+function pause(){(pip||window).clearInterval(timer);timer=undefined;playing=false;countdown=0;draw()}
+function reset(){position=0;pause()}
+function tick(){
+ const now=performance.now();
+ if(playing)position=Math.min(words.length,position+(now-last)*speed()/60000);
+ last=now;
+ if(position>=words.length)return pause();
+ draw();
+}
+function toggle(){
+ if(playing||countdown)return pause();
+ if(position>=words.length)position=0;
+ countdown=position?0:3;draw();
+ const start=()=>{playing=true;last=performance.now();timer=(pip||window).setInterval(tick,30);draw()};
+ if(!countdown)return start();
+ timer=(pip||window).setInterval(()=>{
+  countdown--;if(!countdown){(pip||window).clearInterval(timer);start()}else draw();
+ },1000);
+}
+function change(n){el('speed').value=speed()+n;save();draw()}
+function keys(e){
+ if(e.target.tagName==='SUMMARY'||e.target.tagName==='SELECT'||e.target.tagName==='TEXTAREA'||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.code==='Space')toggle();
+ else if(e.code==='KeyR')reset();
+ else if(e.key==='ArrowUp'||e.key==='ArrowDown')change(e.key==='ArrowUp'?5:-5);
+ else if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+  position=rows[Math.min(rows.length-1,Math.max(0,index()+(e.key==='ArrowLeft'?-1:1)))].start;draw();
+ }else return;
+ e.preventDefault();
+}
+function loadText(){
+ const text=el('script').value.trim();if(!text){editor.focus();return}
+ words=text.split(/\s+/);position=0;layout();pause();document.querySelector('details').open=false;
+}
+el('screen').onclick=mini.onclick=el('go').onclick=toggle;
+el('reset').onclick=el('mr').onclick=reset;
+el('slower').onclick=()=>change(-5);el('faster').onclick=()=>change(5);
+el('size').oninput=()=>{save();fitWindow()};
+el('speed').oninput=()=>{save();draw()};
+el('apply').onclick=loadText;
+window.onkeydown=keys;window.onresize=layout;
+el('float').onclick=async()=>{
+ if(pip){pip.focus();return}
+ pause();
+ try{
+  pip=await window.documentPictureInPicture.requestWindow({width:440,height:desiredHeight()});
+  pip.document.head.append(document.querySelector('style').cloneNode(true));
+  pip.document.body.className='floating';pip.document.body.append(stage);
+  pip.onkeydown=keys;pip.onresize=layout;
+  pip.addEventListener('pagehide',()=>{
+   playing=false;countdown=0;timer=undefined;pip=null;document.body.prepend(stage);layout();
+   hint();
+  },{once:true});
+  hint();
+  layout();
+ }catch{el('msg').textContent=tr('Floating mode unavailable. Try desktop Chrome or Edge, or use this tab.','Janela flutuante indisponível. Experimente Chrome ou Edge no computador ou use esta aba.')}
+};
+let sampleActive=true;
+editor.oninput=()=>{sampleActive=false};
+language.onchange=()=>{
+ translate();
+ save();
+ if(sampleActive){
+  editor.value=samples[language.value];
+  loadText();
+ }else layout();
+ language.blur();
+};
+editor.value=samples[language.value];
+translate();
+loadText();
+</script></html>
